@@ -203,7 +203,8 @@ public:
             }
             if (! readNext()) break;
         }
-        if (haveCur) out = rotateUpright (cur, vi.rotation);
+        // hand out a copy: cur and next are reused for the frames that follow
+        if (haveCur) out = (vi.rotation % 360 == 0) ? cur.createCopy() : rotateUpright (cur, vi.rotation);
         return haveCur;
     }
 

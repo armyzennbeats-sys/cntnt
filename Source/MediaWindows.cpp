@@ -252,11 +252,12 @@ public:
         const LONGLONG want = (LONGLONG) (seconds * 1.0e7);
         if (! haveCur || want < curTs - 10000 || want > curTs + (LONGLONG) 2.0e7)
         {
-            PROPVARIANT var; InitPropVariantFromInt64 (want, &var);
+            // a VT_I8 position in 100 ns units (what SetCurrentPosition expects for GUID_NULL)
+            PROPVARIANT var; PropVariantInit (&var);
+            var.vt = VT_I8; var.hVal.QuadPart = want;
             reader->SetCurrentPosition (GUID_NULL, var);
             PropVariantClear (&var);
-            haveNext = false; eos = false;
-            if (want < curTs) haveCur = false;
+            haveNext = false; eos = false; haveCur = false;   // start clean from the keyframe the reader lands on
         }
         while (true)
         {
@@ -273,7 +274,8 @@ public:
             copySample (smp, next); safeRelease (smp);
             nextTs = ts; haveNext = true;
         }
-        if (haveCur) out = rotateUpright (cur, vi.rotation);
+        // hand out a copy: cur and next are reused for the frames that follow
+        if (haveCur) out = (vi.rotation % 360 == 0) ? cur.createCopy() : rotateUpright (cur, vi.rotation);
         return haveCur;
     }
 
