@@ -99,7 +99,8 @@ jobs:
             dist/CNTNT-Windows-Setup.exe
 
   macos:
-    runs-on: macos-15-intel
+    # Apple Silicon runner; the build is universal (arm64 + x86_64) and the Intel half is checked under Rosetta
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -156,6 +157,13 @@ jobs:
           sleep 2
           auval -strict -v aufx Cntt Lwrl 2>&1 | tee logs/auval.txt
           test "${PIPESTATUS[0]}" -eq 0
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "--- Intel (Rosetta) ---"
+            arch -x86_64 auval -strict -v aufx Cntt Lwrl 2>&1 | tee logs/auval-intel.txt
+            test "${PIPESTATUS[0]}" -eq 0
+          else
+            echo "Rosetta not on this runner: Intel slice checked with lipo only"
+          fi
 
       - name: pluginval (VST3 and AU)
         run: |
