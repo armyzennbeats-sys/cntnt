@@ -219,7 +219,6 @@ void SendPanel::resized()
 CntntEditor::CntntEditor (CntntProcessor& proc) : AudioProcessorEditor (proc), p (proc)
 {
     setLookAndFeel (&look);
-    LookAndFeel::setDefaultLookAndFeel (&look);
     setWantsKeyboardFocus (true);
 
     logo.setImage (ImageFileFormat::loadFrom (BinaryData::logo_chrome_png, BinaryData::logo_chrome_pngSize), RectanglePlacement::xLeft | RectanglePlacement::yMid);
@@ -232,6 +231,7 @@ CntntEditor::CntntEditor (CntntProcessor& proc) : AudioProcessorEditor (proc), p
     saveBtn.onClick = [this]
     {
         auto* w = new AlertWindow ("Save look", "Name this look", MessageBoxIconType::NoIcon, this);
+        w->setLookAndFeel (&look);
         w->addTextEditor ("name", p.getProgramName (p.getCurrentProgram()) + " mine");
         w->addButton ("Save", 1, KeyPress (KeyPress::returnKey)); w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
         w->enterModalState (true, ModalCallbackFunction::create ([this, w] (int r)
@@ -392,7 +392,6 @@ CntntEditor::~CntntEditor()
     gl.detach();
     camera.close(); videoSrc.close(); takeSrc.close();
     panel.reset();
-    LookAndFeel::setDefaultLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
 }
 
@@ -413,12 +412,23 @@ void CntntEditor::showTab (int i)
         default: { auto pp = std::make_unique<PerformPanel> (p, hooks); perform = pp.get(); panel = std::move (pp); break; }
     }
     panelView.setViewedComponent (panel.get(), false);
+    panel->sendLookAndFeelChange();   // controls were made before they had a parent: give them CNTNT's look
     resized();
 }
 
 void CntntEditor::paint (Graphics& g)
 {
     g.fillAll (col::black);
+    if (glError.isNotEmpty())
+    {
+        auto r = viewer.getBounds().reduced (40);
+        g.setColour (col::royal); g.fillRect (r.removeFromTop (6));
+        g.setColour (col::white); g.setFont (Fonts::get().b (26.0f));
+        g.drawFittedText ("CNTNT can't draw on this graphics card", r.removeFromTop (60), Justification::bottomLeft, 2);
+        g.setColour (col::chrome); g.setFont (Fonts::get().r (15.0f));
+        g.drawFittedText (glError + ".\nUpdate the graphics driver (Intel, AMD or NVIDIA), or run CNTNT on a computer with a graphics card. "
+                          "Over Remote Desktop, open it on the computer itself.", r.removeFromTop (120), Justification::topLeft, 6);
+    }
     if (clean) return;
     g.setColour (col::line);
     g.fillRect (0, 63, getWidth(), 1);
@@ -610,6 +620,7 @@ void CntntEditor::presetMenu()
     m.addSeparator();
     m.addSubMenu ("Your looks", user);
     m.addItem (998, "Open the looks folder");
+    m.setLookAndFeel (&look);
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (presetBtn), [this, files] (int r)
     {
         if (r <= 0) return;
@@ -644,6 +655,7 @@ void CntntEditor::resetFx (bool random)
 // ---------------------------------------------------------------- export
 void CntntEditor::startExport()
 {
+    if (glError.isNotEmpty()) { p.setStatus ("Export needs OpenGL 3.2 graphics: " + glError); return; }
     auto c = p.getClip();
     if (c == nullptr || ! c->ready.load())
     {
@@ -774,7 +786,13 @@ void CntntEditor::newOpenGLContextCreated()
     {
         renderer.reset();
         MessageManager::callAsync ([sp = Component::SafePointer<CntntEditor> (this), err]
-        { if (sp) sp->p.setStatus ("This computer's graphics can't run CNTNT's shaders: " + err.upToFirstOccurrenceOf ("\n", false, false)); });
+        {
+            if (sp == nullptr) return;
+            sp->glError = err.upToFirstOccurrenceOf ("\n", false, false);
+            sp->gl.detach();   // stop trying; the editor paints a message where the picture would be
+            sp->p.setStatus ("Graphics: " + sp->glError);
+            sp->repaint();
+        });
         return;
     }
     glImageSerial = -1;

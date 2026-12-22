@@ -25,6 +25,21 @@ static const char* mainFn = "\nvoid main() { fragColor = scene (aspectUv()); }\n
 
 bool Renderer::init (String& error)
 {
+    // CNTNT's shaders are GLSL 1.50 (OpenGL 3.2 core). On older or generic drivers (e.g. Windows with no
+    // graphics driver, remote desktops) building them can crash inside the driver, so check first.
+    {
+        GLint major = 0, minor = 0;
+        while (glGetError() != GL_NO_ERROR) {}
+        glGetIntegerv (GL_MAJOR_VERSION, &major); glGetIntegerv (GL_MINOR_VERSION, &minor);
+        while (glGetError() != GL_NO_ERROR) {}
+        const double glsl = OpenGLShaderProgram::getLanguageVersion();
+        if (major * 10 + minor < 32 || glsl < 1.499 || glGenVertexArrays == nullptr || glGenFramebuffers == nullptr || glBindVertexArray == nullptr)
+        {
+            const char* ver = (const char*) glGetString (GL_VERSION);
+            error = "OpenGL 3.2 or newer is needed (this computer reports " + String (ver != nullptr ? ver : "no OpenGL") + ")";
+            return false;
+        }
+    }
     auto build = [&] (const String& name, const char* body) -> bool
     {
         auto p = std::make_unique<OpenGLShaderProgram> (ctx);

@@ -175,7 +175,8 @@ public:
     }
     void mouseUp (const MouseEvent&) override
     {
-        CallOutBox::launchAsynchronously (std::make_unique<Grid> (*this), getScreenBounds(), nullptr);
+        auto& box = CallOutBox::launchAsynchronously (std::make_unique<Grid> (*this), getScreenBounds(), nullptr);
+        box.setLookAndFeel (&getLookAndFeel());
     }
     void set (int i) { setter (i); repaint(); }
 

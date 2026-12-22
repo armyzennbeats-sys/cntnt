@@ -107,6 +107,7 @@ private:
     std::atomic<int> previewW { 0 }, previewH { 0 };
     std::atomic<int> lastBeatSeen { -100000 };
     int exportTick = 0; unsigned int lastTex = 0;
+    String glError;   // set when the graphics can't run CNTNT
 
     // media for the BODY layer
     CameraSource camera; int cameraIndex = 0;
