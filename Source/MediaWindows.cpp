@@ -270,6 +270,7 @@ public:
             DWORD flags = 0; LONGLONG ts = 0; IMFSample* smp = nullptr;
             if (FAILED (reader->ReadSample ((DWORD) MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr, &flags, &ts, &smp)) || (flags & MF_SOURCE_READERF_ENDOFSTREAM))
             { safeRelease (smp); eos = true; continue; }
+            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) refreshType();
             if (smp == nullptr) continue;
             copySample (smp, next); safeRelease (smp);
             nextTs = ts; haveNext = true;
@@ -279,22 +280,57 @@ public:
         return haveCur;
     }
 
+    // the decoder's real row pitch is often wider than the picture (rows padded to 16/64 pixels):
+    // ask the buffer for it (IMF2DBuffer), else work it out from the buffer length
     void copySample (IMFSample* s, juce::Image& img)
     {
-        IMFMediaBuffer* b = nullptr; if (FAILED (s->ConvertToContiguousBuffer (&b))) return;
-        BYTE* src = nullptr; DWORD len = 0; b->Lock (&src, nullptr, &len);
         if (! img.isValid() || img.getWidth() != decW || img.getHeight() != decH) img = juce::Image (juce::Image::ARGB, decW, decH, false);
+        juce::Image::BitmapData bd (img, juce::Image::BitmapData::writeOnly);
+        auto copyRows = [&] (const BYTE* first, LONG pitch)
         {
-            juce::Image::BitmapData bd (img, juce::Image::BitmapData::writeOnly);
-            const LONG stride = strideBytes != 0 ? strideBytes : (LONG) decW * 4;
             for (int y = 0; y < decH; ++y)
             {
-                const BYTE* row = stride > 0 ? src + (size_t) y * (size_t) stride : src + (size_t) (decH - 1 - y) * (size_t) (-stride);
+                const BYTE* row = first + (ptrdiff_t) y * pitch;
                 auto* d = bd.getLinePointer (y);
                 for (int x = 0; x < decW; ++x) { d[x * 4] = row[x * 4]; d[x * 4 + 1] = row[x * 4 + 1]; d[x * 4 + 2] = row[x * 4 + 2]; d[x * 4 + 3] = 255; }
             }
+        };
+        IMFMediaBuffer* b = nullptr;
+        if (FAILED (s->GetBufferByIndex (0, &b)) && FAILED (s->ConvertToContiguousBuffer (&b))) return;
+        IMF2DBuffer* b2 = nullptr;
+        if (SUCCEEDED (b->QueryInterface (IID_PPV_ARGS (&b2))))
+        {
+            BYTE* scan0 = nullptr; LONG pitch = 0;
+            if (SUCCEEDED (b2->Lock2D (&scan0, &pitch)))
+            {
+                if (std::abs (pitch) >= decW * 4) copyRows (scan0, pitch);   // scan0 is the top row either way
+                b2->Unlock2D();
+            }
+            safeRelease (b2); safeRelease (b);
+            return;
         }
-        b->Unlock(); safeRelease (b);
+        BYTE* src = nullptr; DWORD len = 0;
+        if (SUCCEEDED (b->Lock (&src, nullptr, &len)))
+        {
+            LONG stride = strideBytes != 0 ? strideBytes : (LONG) decW * 4;
+            const LONG inferred = decH > 0 ? (LONG) (len / (DWORD) decH) : 0;
+            if ((DWORD) std::abs (stride) * (DWORD) decH > len || (inferred > std::abs (stride) && inferred % 4 == 0 && inferred < decW * 8))
+                stride = stride < 0 ? -inferred : inferred;
+            if (std::abs (stride) >= decW * 4 && (DWORD) std::abs (stride) * (DWORD) decH <= len)
+                copyRows (stride > 0 ? src : src + (ptrdiff_t) (decH - 1) * (-stride), stride);
+            b->Unlock();
+        }
+        safeRelease (b);
+    }
+
+    void refreshType()
+    {
+        IMFMediaType* cur = nullptr;
+        if (FAILED (reader->GetCurrentMediaType ((DWORD) MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur))) return;
+        UINT32 w = 0, h = 0;
+        if (SUCCEEDED (MFGetAttributeSize (cur, MF_MT_FRAME_SIZE, &w, &h)) && w > 0 && h > 0) { decW = (int) w; decH = (int) h; }
+        UINT32 st = 0; strideBytes = SUCCEEDED (cur->GetUINT32 (MF_MT_DEFAULT_STRIDE, &st)) ? (LONG) (INT32) st : 0;
+        safeRelease (cur);
     }
 
     bool readAudio (double sampleRate, juce::AudioBuffer<float>& out) override
