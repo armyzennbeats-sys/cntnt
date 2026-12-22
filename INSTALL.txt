@@ -1,0 +1,24 @@
+CNTNT by World Is Bond - turns your track into content (VST3, AU on Mac, and the CNTNT app)
+
+WINDOWS (Cubase, FL Studio, Ableton Live, Studio One, Reaper, Bitwig)
+  Easiest: run CNTNT-Windows-Setup.exe. Windows SmartScreen may say "Windows protected your PC"
+  because the installer isn't code-signed yet: click "More info", then "Run anyway".
+  It installs the CNTNT.vst3 plug-in into C:\Program Files\Common Files\VST3 and the CNTNT app
+  (Start menu > CNTNT), and lets phones on your private Wi-Fi reach "Send to phone".
+  Manual: copy CNTNT.vst3 into C:\Program Files\Common Files\VST3 and run CNTNT.exe from anywhere.
+  Camera: Settings > Privacy & security > Camera > "Let desktop apps access your camera" must be on.
+
+MAC
+  Copy CNTNT.vst3 to ~/Library/Audio/Plug-Ins/VST3, CNTNT.component to ~/Library/Audio/Plug-Ins/Components
+  and CNTNT.app to Applications.
+  If macOS blocks them:  xattr -cr ~/Library/Audio/Plug-Ins/VST3/CNTNT.vst3 ~/Library/Audio/Plug-Ins/Components/CNTNT.component /Applications/CNTNT.app
+  Camera inside a DAW: macOS only lets a plug-in film you if the DAW itself asks for camera access.
+  Most DAWs don't, so film your takes in the CNTNT app; the plug-in can still use the take.
+
+IN YOUR DAW
+  Put CNTNT on the master (or any track). It passes audio through untouched.
+  Live: the picture reacts to whatever plays. For an export, either drop your bounced song onto
+  CNTNT, or press REC, play the section in the DAW, and stop: CNTNT keeps the recording as the clip.
+  Pick the section in the clip bar, choose TikTok / Instagram / YouTube, press Export video.
+  Files go to Documents\CNTNT\Exports. "Send it" puts a QR code on screen: scan it with your phone
+  (same Wi-Fi) to save the video, or open the platform's upload page on the computer.

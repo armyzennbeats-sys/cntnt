@@ -1,0 +1,202 @@
+name: Build CNTNT (Windows + macOS)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Media Foundation (Windows Server needs the feature for the H.264/AAC encoders)
+        shell: pwsh
+        run: |
+          $f = Get-WindowsFeature -Name Server-Media-Foundation -ErrorAction SilentlyContinue
+          if ($f -and -not $f.Installed) { Install-WindowsFeature Server-Media-Foundation | Out-String | Write-Host }
+          Get-WindowsFeature -Name Server-Media-Foundation -ErrorAction SilentlyContinue | Format-Table -AutoSize | Out-String | Write-Host
+
+      - name: Configure (newest Visual Studio, x64, static runtime)
+        run: cmake -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Media self-test (Media Foundation encode + decode)
+        run: |
+          mkdir -p logs
+          ./build/Release/cntnt_mediatest.exe mediatest.mp4 2>&1 | tee logs/mediatest-windows.txt
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: Package
+        run: |
+          set -e
+          ART=build/CNTNT_artefacts/Release
+          mkdir -p dist/CNTNT
+          cp -R "$ART/VST3/CNTNT.vst3" dist/CNTNT/
+          cp "$ART/Standalone/CNTNT.exe" dist/CNTNT/
+          cp INSTALL.txt dist/CNTNT/
+          find dist/CNTNT -maxdepth 4 | head -20
+          cd dist && 7z a -tzip CNTNT-Windows.zip CNTNT > /dev/null
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc /DAppVersion=1.0.${{ github.run_number }} installer\cntnt.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist
+
+      - name: Build Steinberg VST3 validator
+        run: |
+          set -e
+          git clone --depth 1 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git "$RUNNER_TEMP/vst3sdk"
+          cmake -B "$RUNNER_TEMP/vst3build" -S "$RUNNER_TEMP/vst3sdk" -A x64 \
+            -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=OFF \
+            -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF -DSMTG_CREATE_PLUGIN_LINK=OFF
+          cmake --build "$RUNNER_TEMP/vst3build" --config Release --target validator --parallel 4
+          VALIDATOR=$(find "$RUNNER_TEMP/vst3build" -type f -name validator.exe | head -1)
+          echo "VST3_VALIDATOR=$VALIDATOR" >> "$GITHUB_ENV"
+
+      - name: Steinberg VST3 validator
+        run: |
+          "$VST3_VALIDATOR" dist/CNTNT/CNTNT.vst3 2>&1 | tee logs/vst3-validator-windows.txt
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: pluginval (VST3, Windows)
+        run: |
+          set -e
+          curl -sSL -o "$RUNNER_TEMP/pluginval.zip" https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip
+          7z x -y -o"$RUNNER_TEMP/pluginval" "$RUNNER_TEMP/pluginval.zip" > /dev/null
+          PV=$(find "$RUNNER_TEMP/pluginval" -name pluginval.exe | head -1)
+          "$PV" --strictness-level 7 --timeout-ms 900000 --vst3validator "$VST3_VALIDATOR" \
+            --validate "$PWD/dist/CNTNT/CNTNT.vst3" 2>&1 | tee logs/pluginval-windows.txt
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CNTNT-windows-logs
+          path: logs/
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: CNTNT-windows
+          path: |
+            dist/CNTNT-Windows.zip
+            dist/CNTNT-Windows-Setup.exe
+
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
+
+      - name: Build
+        run: cmake --build build --config Release -j 4
+
+      - name: Media self-test (AVFoundation encode + decode)
+        run: |
+          mkdir -p logs
+          ./build/cntnt_mediatest mediatest.mp4 2>&1 | tee logs/mediatest-mac.txt
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: Sign (ad-hoc) and package
+        run: |
+          set -e
+          ART=build/CNTNT_artefacts/Release
+          mkdir -p dist/CNTNT
+          cp -R "$ART/VST3/CNTNT.vst3" dist/CNTNT/
+          cp -R "$ART/AU/CNTNT.component" dist/CNTNT/
+          cp -R "$ART/Standalone/CNTNT.app" dist/CNTNT/
+          for b in dist/CNTNT/CNTNT.vst3 dist/CNTNT/CNTNT.component dist/CNTNT/CNTNT.app ; do codesign --force --deep --sign - "$b"; done
+          cp INSTALL.txt dist/CNTNT/
+          lipo -info dist/CNTNT/CNTNT.vst3/Contents/MacOS/CNTNT
+          /usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" dist/CNTNT/CNTNT.app/Contents/Info.plist
+          cd dist && ditto -c -k --keepParent CNTNT CNTNT-macOS.zip
+
+      - name: Build Steinberg VST3 validator
+        run: |
+          set -e
+          git clone --depth 1 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git "$RUNNER_TEMP/vst3sdk"
+          cmake -B "$RUNNER_TEMP/vst3build" -S "$RUNNER_TEMP/vst3sdk" -DCMAKE_BUILD_TYPE=Release \
+            -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=OFF \
+            -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF -DSMTG_CREATE_PLUGIN_LINK=OFF
+          cmake --build "$RUNNER_TEMP/vst3build" --config Release --target validator -j 4
+          VALIDATOR=$(find "$RUNNER_TEMP/vst3build" -type f -name validator -perm -u+x | head -1)
+          echo "VST3_VALIDATOR=$VALIDATOR" >> "$GITHUB_ENV"
+
+      - name: Steinberg VST3 validator
+        run: |
+          "$VST3_VALIDATOR" dist/CNTNT/CNTNT.vst3 2>&1 | tee logs/vst3-validator-mac.txt
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: Apple AU validator (auval)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R dist/CNTNT/CNTNT.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -strict -v aufx Cntt Lwrl 2>&1 | tee logs/auval.txt
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: pluginval (VST3 and AU)
+        run: |
+          set -e
+          curl -sSL -o "$RUNNER_TEMP/pluginval.zip" https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -q -o "$RUNNER_TEMP/pluginval.zip" -d "$RUNNER_TEMP/pluginval"
+          PV="$RUNNER_TEMP/pluginval/pluginval.app/Contents/MacOS/pluginval"
+          "$PV" --strictness-level 7 --timeout-ms 600000 --vst3validator "$VST3_VALIDATOR" \
+            --validate dist/CNTNT/CNTNT.vst3 2>&1 | tee logs/pluginval-vst3-mac.txt
+          test "${PIPESTATUS[0]}" -eq 0
+          "$PV" --strictness-level 7 --timeout-ms 600000 \
+            --validate ~/Library/Audio/Plug-Ins/Components/CNTNT.component 2>&1 | tee logs/pluginval-au.txt
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CNTNT-macos-logs
+          path: logs/
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: CNTNT-macos
+          path: dist/CNTNT-macOS.zip
+
+  release:
+    needs: [ windows, macos ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          find art -type f
+          gh release create "v1.0.${{ github.run_number }}" \
+            art/CNTNT-windows/CNTNT-Windows-Setup.exe art/CNTNT-windows/CNTNT-Windows.zip art/CNTNT-macos/CNTNT-macOS.zip \
+            --title "CNTNT 1.0.${{ github.run_number }}" --notes-file RELEASE_NOTES.md --latest
