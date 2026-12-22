@@ -191,8 +191,16 @@ jobs:
           name: CNTNT-macos
           path: dist/CNTNT-macOS.zip
 
+      - name: Add the Mac zip to this build's release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          for i in $(seq 1 60); do gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 && break; sleep 30; done
+          gh release upload "$TAG" dist/CNTNT-macOS.zip --clobber -R "$GITHUB_REPOSITORY"
+
   release:
-    needs: [ windows, macos ]
+    needs: [ windows ]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -206,5 +214,5 @@ jobs:
           set -e
           find art -type f
           gh release create "v1.0.${{ github.run_number }}" \
-            art/CNTNT-windows/CNTNT-Windows-Setup.exe art/CNTNT-windows/CNTNT-Windows.zip art/CNTNT-macos/CNTNT-macOS.zip \
+            art/CNTNT-windows/CNTNT-Windows-Setup.exe art/CNTNT-windows/CNTNT-Windows.zip \
             --title "CNTNT 1.0.${{ github.run_number }}" --notes-file RELEASE_NOTES.md --latest
