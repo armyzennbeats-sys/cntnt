@@ -1,0 +1,120 @@
+name: Mac build for an existing release
+
+# Builds, validates and adds CNTNT-macOS.zip to a release. Run it by hand on whichever Mac runner type has room.
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Mac runner label (macos-15, macos-14, macos-15-intel, macos-26)"
+        required: true
+        default: macos-14
+      tag:
+        description: "Release tag to add the zip to"
+        required: true
+        default: v1.0.6
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    # Apple Silicon runner; the build is universal (arm64 + x86_64) and the Intel half is checked under Rosetta
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
+
+      - name: Build
+        run: cmake --build build --config Release -j 4
+
+      - name: Media self-test (AVFoundation encode + decode)
+        run: |
+          mkdir -p logs
+          ./build/cntnt_mediatest mediatest.mp4 2>&1 | tee logs/mediatest-mac.txt
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: Sign (ad-hoc) and package
+        run: |
+          set -e
+          ART=build/CNTNT_artefacts/Release
+          mkdir -p dist/CNTNT
+          cp -R "$ART/VST3/CNTNT.vst3" dist/CNTNT/
+          cp -R "$ART/AU/CNTNT.component" dist/CNTNT/
+          cp -R "$ART/Standalone/CNTNT.app" dist/CNTNT/
+          for b in dist/CNTNT/CNTNT.vst3 dist/CNTNT/CNTNT.component dist/CNTNT/CNTNT.app ; do codesign --force --deep --sign - "$b"; done
+          cp INSTALL.txt dist/CNTNT/
+          lipo -info dist/CNTNT/CNTNT.vst3/Contents/MacOS/CNTNT
+          /usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" dist/CNTNT/CNTNT.app/Contents/Info.plist
+          cd dist && ditto -c -k --keepParent CNTNT CNTNT-macOS.zip
+
+      - name: Build Steinberg VST3 validator
+        run: |
+          set -e
+          git clone --depth 1 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git "$RUNNER_TEMP/vst3sdk"
+          cmake -B "$RUNNER_TEMP/vst3build" -S "$RUNNER_TEMP/vst3sdk" -DCMAKE_BUILD_TYPE=Release \
+            -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=OFF \
+            -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF -DSMTG_CREATE_PLUGIN_LINK=OFF
+          cmake --build "$RUNNER_TEMP/vst3build" --config Release --target validator -j 4
+          VALIDATOR=$(find "$RUNNER_TEMP/vst3build" -type f -name validator -perm -u+x | head -1)
+          echo "VST3_VALIDATOR=$VALIDATOR" >> "$GITHUB_ENV"
+
+      - name: Steinberg VST3 validator
+        run: |
+          "$VST3_VALIDATOR" dist/CNTNT/CNTNT.vst3 2>&1 | tee logs/vst3-validator-mac.txt
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: Apple AU validator (auval)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R dist/CNTNT/CNTNT.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -strict -v aufx Cntt Lwrl 2>&1 | tee logs/auval.txt
+          test "${PIPESTATUS[0]}" -eq 0
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "--- Intel (Rosetta) ---"
+            arch -x86_64 auval -strict -v aufx Cntt Lwrl 2>&1 | tee logs/auval-intel.txt
+            test "${PIPESTATUS[0]}" -eq 0
+          else
+            echo "Rosetta not on this runner: Intel slice checked with lipo only"
+          fi
+
+      - name: pluginval (VST3 and AU)
+        run: |
+          set -e
+          curl -sSL -o "$RUNNER_TEMP/pluginval.zip" https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -q -o "$RUNNER_TEMP/pluginval.zip" -d "$RUNNER_TEMP/pluginval"
+          PV="$RUNNER_TEMP/pluginval/pluginval.app/Contents/MacOS/pluginval"
+          "$PV" --strictness-level 7 --timeout-ms 600000 --vst3validator "$VST3_VALIDATOR" \
+            --validate dist/CNTNT/CNTNT.vst3 2>&1 | tee logs/pluginval-vst3-mac.txt
+          test "${PIPESTATUS[0]}" -eq 0
+          "$PV" --strictness-level 7 --timeout-ms 600000 \
+            --validate ~/Library/Audio/Plug-Ins/Components/CNTNT.component 2>&1 | tee logs/pluginval-au.txt
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CNTNT-macos-logs
+          path: logs/
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: CNTNT-macos
+          path: dist/CNTNT-macOS.zip
+
+      - name: Add the Mac zip to this build's release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.tag }}"
+          for i in $(seq 1 60); do gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 && break; sleep 30; done
+          gh release upload "$TAG" dist/CNTNT-macOS.zip --clobber -R "$GITHUB_REPOSITORY"
+
